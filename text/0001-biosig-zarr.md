@@ -639,7 +639,7 @@ The packaged form holds the same store in one file.
   so a byte range inside an entry maps to a byte range of the file, and packing changes no chunk and no metadata.
 - The archive always uses the ZIP64 extension.
 - The ZIP archive comment carries the format name and `format_version`, so a reader can identify the file without opening an entry.
-  Version 3 proposes that a reader can also refuse a version it does not implement from the comment alone; that depends on the comment's encoding, which is question 10, and which "Packing to the same bytes" below proposes.
+  Version 3 proposes that a reader can also refuse a version it does not implement from the comment alone; that depends on the comment's encoding, which is question 10; "Packing to the same bytes" below proposes one.
 - A `.bzx` file holds no other `.bzx` file and no other zipped Zarr hierarchy.
 - A `.bzx` file is written once; a changed store is packed again.
 - Because every entry is stored and byte-identical, a reader can map a chunk to a byte range of the file and read a remote `.bzx` with HTTP range requests (question 14).
@@ -658,9 +658,11 @@ We propose fixed rules, so that one store always packs to the same bytes (questi
 
 - **Entries.**
   The directory form's objects and nothing else, with no directory entries.
-  Each name is the object's store-relative path with `/` separators, in Unicode Transformation Format 8-bit (UTF-8), with general-purpose flag bit 11 set.
+  Each name is the object's store-relative path with `/` separators, in Unicode Transformation Format 8-bit (UTF-8).
+  General-purpose flag bit 11 is set, and no other flag bit is; no entry has a file comment.
 - **Order.**
   The root `zarr.json` first, then every other `zarr.json` by depth and then by the UTF-8 bytes of its path, then every chunk and shard object by the UTF-8 bytes of its path.
+  The central directory lists the entries in the same order as the local headers.
 - **Fixed fields.**
   Every entry is stored (method 0) with its cyclic redundancy check (CRC-32) and no data descriptor.
   The version needed and the version made by are `0x002D` (version 4.5, host system 0), the internal and external attributes are 0,
@@ -668,13 +670,14 @@ We propose fixed rules, so that one store always packs to the same bytes (questi
 - **ZIP64 everywhere.**
   Every local header's 32-bit size fields hold `0xFFFFFFFF`, and its extra field is exactly the 20-byte ZIP64 extended information field with both sizes,
   so an entry's data begins at its local header's offset plus 50 plus the length of its name, computable from the central directory alone.
-  Every central directory record carries the ZIP64 field with both sizes and the local header's offset.
-  The ZIP64 end of central directory record and its locator are always written; there is one disk and no split.
+  Every central directory record's 32-bit sizes and local header offset hold `0xFFFFFFFF`, its disk number is 0, and its extra field is exactly the 28-byte ZIP64 field with both sizes and the offset.
+  The ZIP64 end of central directory record (44 bytes after its size field, no extensible data, versions `0x002D`) and its locator (one disk) are always written with the real counts, size and offset,
+  and the end of central directory record holds disk numbers 0, `0xFFFF` for both counts and `0xFFFFFFFF` for the directory's size and offset; there is one disk and no split.
 - **The comment** is the UTF-8 bytes of `{"biosig-zarr":{"format":F,"format_version":V}}` in the canonical form of RFC 8785, the JSON Canonicalization Scheme, with `F` and `V` as the store's root states them.
 - **No entry is encrypted**, and a reader refuses an archive with one.
 
 Packing still changes no byte of the store, and a packer does not add itself to `generated_by`.
-These rules leave open question 30 (a registered media type) open; until one exists, a `.bzx` can be served as `application/zip`.
+These rules leave version 2 open question 30 (a registered media type and suffix) unanswered; until a media type exists, a `.bzx` can be served as `application/zip`.
 
 ### Why the format and the package have separate names
 
@@ -957,10 +960,10 @@ A short answer with a real file behind it is worth more than a long one without.
 
 **Packing to the same bytes**
 
-Questions 9 to 11 ask whether to fix the packing; these ask about the rules "Packing to the same bytes" proposes.
+Questions 9 to 11 ask whether to fix the packing; questions 41 to 45 ask about the rules that "Packing to the same bytes" proposes.
 
 41. Can your writer produce the fixed order (metadata first, by depth, then chunks by path), including a streaming writer that writes chunks before all metadata is final?
-42. Is the fixed timestamp acceptable, given that `created_utc` already records when the store was written?
+42. Is the fixed timestamp acceptable, given that the store's root attribute `created_utc` already records when the store was written?
 43. Should a fixed 20-byte ZIP64 local extra field be required, so a reader computes data offsets from the central directory alone?
 44. Is canonical JSON under the key `biosig-zarr` the right comment encoding?
 45. Should encrypted entries be forbidden?
@@ -1073,5 +1076,5 @@ That date is also the earliest we can show that NEMAR served stores; earlier con
 
 - 2026-11-20: first draft, revised after an internal review the same day.
 - 2026-11-21: points at `3.0.0-draft.3`, compared against `2.0.2`, and states that the specification is independent of NEMAR since 2026-11-20 (biosig-zarr ADR 0005).
-- 2026-12-10: proposes fixed `.bzx` packing rules, so that one store always packs to the same bytes ("Packing to the same bytes", questions 41 to 45), and states that NEMAR's profile packs by them ahead of the decision.
 - 2026-11-21: counts the served stores whose source has a measured gap or can be discontinuous, from a read-only scan of the back catalog, and dates the `2.0.2` release in "History of the format".
+- 2026-12-10: proposes fixed `.bzx` packing rules, so that one store always packs to the same bytes ("Packing to the same bytes", questions 41 to 45), and states that NEMAR's profile packs by them ahead of the decision.
