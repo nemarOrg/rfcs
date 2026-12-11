@@ -639,7 +639,7 @@ The packaged form holds the same store in one file.
   so a byte range inside an entry maps to a byte range of the file, and packing changes no chunk and no metadata.
 - The archive always uses the ZIP64 extension.
 - The ZIP archive comment carries the format name and `format_version`, so a reader can identify the file without opening an entry.
-  Version 3 proposes that a reader can also refuse a version it does not implement from the comment alone; that depends on the comment's encoding, which is question 10.
+  Version 3 proposes that a reader can also refuse a version it does not implement from the comment alone; that depends on the comment's encoding, which is question 10, and which "Packing to the same bytes" below proposes.
 - A `.bzx` file holds no other `.bzx` file and no other zipped Zarr hierarchy.
 - A `.bzx` file is written once; a changed store is packed again.
 - Because every entry is stored and byte-identical, a reader can map a chunk to a byte range of the file and read a remote `.bzx` with HTTP range requests (question 14).
@@ -647,6 +647,34 @@ The packaged form holds the same store in one file.
 Version 3 changes no packing rule, because `time`, `values` and `time_index` are ordinary arrays.
 A never-written chunk has no entry.
 A packer must not create one, and an unpacker must not treat its absence as damage.
+
+#### Packing to the same bytes
+
+The rules above leave the archive comment's encoding, the order after the root `zarr.json`, entry names, timestamps, split archives and encryption open (version 2 open questions 26 to 29),
+so two tools that pack one store need not produce the same file,
+and a file's Secure Hash Algorithm 256 (SHA-256) digest depends on the tool that packed it.
+NEMAR plans to verify, cite and deduplicate `.bzx` files by that digest.
+We propose fixed rules, so that one store always packs to the same bytes (questions 41 to 45):
+
+- **Entries.**
+  The directory form's objects and nothing else, with no directory entries.
+  Each name is the object's store-relative path with `/` separators, in Unicode Transformation Format 8-bit (UTF-8), with general-purpose flag bit 11 set.
+- **Order.**
+  The root `zarr.json` first, then every other `zarr.json` by depth and then by the UTF-8 bytes of its path, then every chunk and shard object by the UTF-8 bytes of its path.
+- **Fixed fields.**
+  Every entry is stored (method 0) with its cyclic redundancy check (CRC-32) and no data descriptor.
+  The version needed and the version made by are `0x002D` (version 4.5, host system 0), the internal and external attributes are 0,
+  and the date and time fields are 1980-01-01 00:00:00 (date `0x0021`, time `0x0000`), with no extended timestamp field.
+- **ZIP64 everywhere.**
+  Every local header's 32-bit size fields hold `0xFFFFFFFF`, and its extra field is exactly the 20-byte ZIP64 extended information field with both sizes,
+  so an entry's data begins at its local header's offset plus 50 plus the length of its name, computable from the central directory alone.
+  Every central directory record carries the ZIP64 field with both sizes and the local header's offset.
+  The ZIP64 end of central directory record and its locator are always written; there is one disk and no split.
+- **The comment** is the UTF-8 bytes of `{"biosig-zarr":{"format":F,"format_version":V}}` in the canonical form of RFC 8785, the JSON Canonicalization Scheme, with `F` and `V` as the store's root states them.
+- **No entry is encrypted**, and a reader refuses an archive with one.
+
+Packing still changes no byte of the store, and a packer does not add itself to `generated_by`.
+These rules leave open question 30 (a registered media type) open; until one exists, a `.bzx` can be served as `application/zip`.
 
 ### Why the format and the package have separate names
 
@@ -689,6 +717,7 @@ The format permits more than NEMAR will use, and the table separates the two.
 | Bit-exact copy | Allowed | Undecided until measured |
 | Epoched sources | Expressible | Refused for now |
 | Rate caps | A writer parameter, recorded | 250 Hz for EEG and MEG; 1000 Hz for iEEG and EMG |
+| `.bzx` packing | Open for comment (questions 9 to 11 and 41 to 45) | The rules of "Packing to the same bytes", ahead of the decision; if the decision differs, files packed earlier stay as they were packed, and later files follow the decided rules |
 
 ### The verdict, if accepted
 
@@ -834,14 +863,14 @@ The RFC-9 column below was checked against RFC-9's source on 2026-11-20.
 | Exactly one hierarchy per archive | Required | Adopted: exactly one biosig-zarr store. |
 | Archive root is the hierarchy root | Required | Adopted. |
 | Not embedded in a parent hierarchy | Required | Adopted, and widened: no `.bzx` and no other zipped Zarr hierarchy inside. |
-| No archives split into parts | Required | Not adopted yet; question 9. |
+| No archives split into parts | Required | Proposed: one disk, no split ("Packing to the same bytes"); question 9. |
 | ZIP64 | Recommended | Strengthened to a requirement, at any size. |
 | No ZIP compression | Recommended | Strengthened to a requirement. |
 | Sharding | Recommended | Changed: level 0 must be sharded; view arrays are not. |
 | Root `zarr.json` first | Recommended | Strengthened to a requirement. |
-| Other `zarr.json` entries next, breadth first | Recommended | Not adopted yet; question 9. |
+| Other `zarr.json` entries next, breadth first | Recommended | Proposed as a rule: by depth, then by path ("Packing to the same bytes"); questions 9 and 41. |
 | Suffix `.ozx` | Recommended | Changed: `.bzx`. |
-| Archive comment holding a version under an `ome` key | Recommended | Changed: the comment must carry the format name and `format_version`; its encoding is question 10. |
+| Archive comment holding a version under an `ome` key | Recommended | Changed: the comment must carry the format name and `format_version`; its proposed encoding is canonical JSON under the key `biosig-zarr` (questions 10 and 44). |
 | Optional flag that metadata entries come first | Optional | Not adopted: the order is a rule, not a flag. |
 | (none) | | Added: every entry byte-identical to the directory form. |
 | (none) | | Added: written once, never modified in place. |
@@ -925,6 +954,16 @@ A short answer with a real file behind it is worth more than a long one without.
 **Sub-sample gaps**
 
 40. A gap shorter than one sample period cannot be written in `valid_intervals` and needs the `timestamped` kind. Do you have uniform recordings with such gaps, and is that the right home for them?
+
+**Packing to the same bytes**
+
+Questions 9 to 11 ask whether to fix the packing; these ask about the rules "Packing to the same bytes" proposes.
+
+41. Can your writer produce the fixed order (metadata first, by depth, then chunks by path), including a streaming writer that writes chunks before all metadata is final?
+42. Is the fixed timestamp acceptable, given that `created_utc` already records when the store was written?
+43. Should a fixed 20-byte ZIP64 local extra field be required, so a reader computes data offsets from the central directory alone?
+44. Is canonical JSON under the key `biosig-zarr` the right comment encoding?
+45. Should encrypted entries be forbidden?
 
 ## How the decision will be made
 
@@ -1034,4 +1073,5 @@ That date is also the earliest we can show that NEMAR served stores; earlier con
 
 - 2026-11-20: first draft, revised after an internal review the same day.
 - 2026-11-21: points at `3.0.0-draft.3`, compared against `2.0.2`, and states that the specification is independent of NEMAR since 2026-11-20 (biosig-zarr ADR 0005).
+- 2026-12-10: proposes fixed `.bzx` packing rules, so that one store always packs to the same bytes ("Packing to the same bytes", questions 41 to 45), and states that NEMAR's profile packs by them ahead of the decision.
 - 2026-11-21: counts the served stores whose source has a measured gap or can be discontinuous, from a read-only scan of the back catalog, and dates the `2.0.2` release in "History of the format".
